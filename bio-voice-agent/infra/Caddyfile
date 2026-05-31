@@ -1,0 +1,11 @@
+# Auto-TLS reverse proxy so the browser gets a secure context (required for mic
+# access / WSS). Point a DNS A record for $DOMAIN at the instance's public IP,
+# then Caddy fetches a Let's Encrypt cert automatically.
+#
+# No domain? For local dev, skip Caddy and tunnel instead:
+#   ssh -L 8000:localhost:8000 ...   then open http://localhost:8000 (localhost is a secure context).
+
+{$DOMAIN} {
+	reverse_proxy agent:8000
+	# WebSocket upgrades on /chat (text/image) and the Pipecat voice port pass through automatically.
+}

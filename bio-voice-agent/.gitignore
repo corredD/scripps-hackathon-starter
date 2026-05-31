@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets / local config (commit .env.example, never .env)
+.env
+*.pem
+*.key
+
+# Logs / OS cruft
+*.log
+.DS_Store

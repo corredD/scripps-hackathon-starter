@@ -1,0 +1,294 @@
+// Mol* side panel — renders the agent's viewer commands via MolViewSpec (MVS).
+//
+// The Mol* viewer CDN bundle exposes the MVS builder + loader (molstar v5:
+// PluginExtensions.mvs + viewer.loadMvsData). MVS takes the project's
+// {label_asym_id, auth_seq_id, ...} selectors and does select -> represent ->
+// color -> camera -> transform -> clip declaratively. We keep a scene model and
+// rebuild an MVS snapshot per command (MVS is declarative: a load replaces the
+// scene). Spin/rock isn't MVS (it's a runtime canvas3d setting) so it's applied
+// to the plugin directly and re-applied after each MVS load.
+
+let viewer = null;     // molstar Viewer wrapper
+let mvs = null;        // molstar.PluginExtensions.mvs
+const setViewerStatus = (s) => { const el = document.getElementById("vstatus"); if (el) el.textContent = s; };
+
+const scene = {
+  pdbId: null,
+  assembly: null,        // null = deposited model; else biological assembly id ("first"/"1"/…)
+  baseRep: "cartoon",
+  baseColor: null,       // {color} or {scheme}
+  extras: [],            // [{selector, type, color}]
+  focusSel: undefined,   // selection to frame (undefined = none yet)
+  camera: null,          // {target, position, up} — takes precedence over focus
+  background: null,      // color name/hex
+  rotation: null,        // 3x3 column-major matrix (accumulated)
+  clip: null,            // {axis, offset, invert}
+  animate: null,         // {mode:"spin"|"rock", speed}
+  measurements: [],      // [{type:"distance",a,b} | {type:"angle",a,b,c}]
+  labels: [],            // [{selector, text}]
+};
+
+async function initViewer() {
+  viewer = await molstar.Viewer.create("viewer", {
+    layoutIsExpanded: false, layoutShowControls: false,
+    layoutShowSequence: true, viewportShowExpand: true, pdbProvider: "rcsb",
+  });
+  mvs = molstar.PluginExtensions.mvs;
+  setViewerStatus("viewer ready");
+}
+
+// Agent selection spec -> MVS ComponentExpression selector.
+const SEL_KEYWORDS = new Set(["all","polymer","protein","nucleic","branched","ligand","ion","water","coarse"]);
+function toMvsSelector(sel) {
+  if (!sel) return "all";
+  if (typeof sel === "string") return SEL_KEYWORDS.has(sel) ? sel : "all";   // MVS static keyword
+  const s = {};
+  if (sel.chain) s.auth_asym_id = sel.chain;
+  if (sel.ligand) s.label_comp_id = sel.ligand;
+  if (sel.atom) s.label_atom_id = sel.atom;
+  if (sel.auth_seq_id != null) s.auth_seq_id = sel.auth_seq_id;
+  if (Array.isArray(sel.resi_range)) { s.beg_auth_seq_id = sel.resi_range[0]; s.end_auth_seq_id = sel.resi_range[1]; }
+  return Object.keys(s).length ? s : "all";
+}
+
+const REP_MAP = { "ball-and-stick": "ball_and_stick", "ball_and_stick": "ball_and_stick",
+                  cartoon: "cartoon", surface: "surface", spacefill: "spacefill", line: "line",
+                  backbone: "backbone", carbohydrate: "carbohydrate", putty: "putty" };
+const normRep = (t) => REP_MAP[t] || "cartoon";
+
+const SCHEME_MAP = { chain: "chain-id", "chain-id": "chain-id", element: "element-symbol",
+  "element-symbol": "element-symbol", hydrophobicity: "hydrophobicity",
+  "secondary-structure": "secondary-structure", sstruc: "secondary-structure",
+  bfactor: "uncertainty", "b-factor": "uncertainty", residue: "residue-name",
+  "residue-name": "residue-name", "molecule-type": "molecule-type" };
+function applyColor(rep, { color, scheme } = {}) {
+  if (scheme) rep.color({ custom: { molstar_color_theme_name: SCHEME_MAP[scheme] || scheme } });
+  else if (color) rep.color({ color });
+}
+
+// axis + degrees -> 3x3 rotation matrix, flattened column-major (MVS format).
+function rotMatrix(axis, deg) {
+  const r = (deg * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+  if (axis === "x") return [1, 0, 0, 0, c, s, 0, -s, c];
+  if (axis === "y") return [c, 0, -s, 0, 1, 0, s, 0, c];
+  return [c, s, 0, -s, c, 0, 0, 0, 1]; // z
+}
+// 3x3 * 3x3, column-major (applies A after B).
+function matmul3(A, B) {
+  const o = new Array(9).fill(0);
+  for (let col = 0; col < 3; col++)
+    for (let row = 0; row < 3; row++)
+      o[col * 3 + row] = A[row] * B[col * 3] + A[3 + row] * B[col * 3 + 1] + A[6 + row] * B[col * 3 + 2];
+  return o;
+}
+
+function clipParams(c) {
+  const n = c.axis === "x" ? [1, 0, 0] : c.axis === "y" ? [0, 1, 0] : [0, 0, 1];
+  return { type: "plane", normal: n, point: [n[0] * c.offset, n[1] * c.offset, n[2] * c.offset],
+           variant: "pixel", invert: !!c.invert };
+}
+
+// Re-apply the runtime spin/rock (canvas3d), since loadMvsData resets canvas props.
+function applyAnimate() {
+  if (!viewer) return;
+  const a = scene.animate;
+  const name = a ? a.mode : "off";
+  const params = name === "spin" ? { speed: a.speed != null ? a.speed : 0.3 }
+    : name === "rock" ? { speed: a.speed != null ? a.speed : 0.5, angle: 15 } : {};
+  try { viewer.plugin.canvas3d?.setProps({ trackball: { animate: { name, params } } }); }
+  catch (e) { console.warn("animate failed", e); }
+}
+
+// Build one scene's MVS tree into builder `b` (one snapshot). Shared by the
+// single-state rebuild() and the multi-snapshot story player so a keyframe is
+// just a scene object. `s` is a scene-shaped object.
+function buildSceneInto(b, s) {
+  if (s.background) b.canvas({ background_color: s.background });
+
+  const parsed = b.download({ url: `https://files.rcsb.org/download/${s.pdbId}.cif` }).parse({ format: "mmcif" });
+  let structure;
+  if (s.assembly) {
+    const aid = (s.assembly === "first" || s.assembly === true) ? null : String(s.assembly);
+    structure = parsed.assemblyStructure(aid ? { assembly_id: aid } : {});
+  } else {
+    structure = parsed.modelStructure({});
+  }
+  if (s.rotation) structure.transform({ rotation: s.rotation, rotation_center: "centroid" });
+
+  const baseRep = structure.component({ selector: "polymer" }).representation({ type: s.baseRep });
+  if (s.baseColor) applyColor(baseRep, s.baseColor);
+  if (s.clip) baseRep.clip(clipParams(s.clip));
+
+  for (const e of s.extras) {
+    const rep = structure.component({ selector: toMvsSelector(e.selector) }).representation({ type: normRep(e.type) });
+    if (e.color) applyColor(rep, { color: e.color });
+  }
+
+  // MVS primitives: distance/angle measurements + text labels (positions accept
+  // selectors -> resolved to the selection's centroid).
+  if (s.measurements && s.measurements.length) {
+    const prims = structure.primitives();
+    for (const m of s.measurements) {
+      if (m.type === "angle") prims.angle({ a: toMvsSelector(m.a), b: toMvsSelector(m.b), c: toMvsSelector(m.c) });
+      else prims.distance({ start: toMvsSelector(m.a), end: toMvsSelector(m.b) });
+    }
+  }
+  for (const l of (s.labels || [])) {
+    structure.component({ selector: toMvsSelector(l.selector) }).label({ text: l.text });
+  }
+
+  if (s.camera) {
+    b.camera({ target: s.camera.target, position: s.camera.position, up: s.camera.up || [0, 1, 0] });
+  } else if (s.focusSel !== undefined) {
+    // toMvsSelector(null) -> "all", i.e. frame the whole structure.
+    structure.component({ selector: toMvsSelector(s.focusSel) }).focus({});
+  }
+  return structure;
+}
+
+async function rebuild() {
+  if (!viewer || !mvs || !scene.pdbId) return;
+  const b = mvs.MVSData.createBuilder();
+  buildSceneInto(b, scene);
+  await viewer.loadMvsData(mvs.MVSData.toMVSJ(b.getState()), "mvsj");
+  applyAnimate();   // MVS load resets canvas3d, so re-apply spin/rock
+}
+
+// Apply a keyframe (partial overrides) on top of the current scene, returning a
+// fresh scene object for one snapshot. The structure (pdb/assembly/extras/
+// measurements/labels) is inherited so it stays put while camera/color/etc.
+// interpolate between snapshots.
+function mergeKeyframe(base, kf) {
+  const s = Object.assign({}, base);
+  if (kf.focus !== undefined) { s.focusSel = kf.focus; s.camera = null; }
+  if (kf.camera) { s.camera = kf.camera; }
+  if (kf.color) { s.baseColor = kf.color.scheme ? { scheme: kf.color.scheme } : { color: kf.color.color || kf.color }; }
+  if (kf.representation) { s.baseRep = normRep(kf.representation.type || kf.representation); }
+  if (kf.background !== undefined) { s.background = kf.background; }
+  if (kf.rotate) {
+    const r = rotMatrix(kf.rotate.axis, kf.rotate.degrees);
+    s.rotation = matmul3(r, base.rotation || [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  }
+  return s;
+}
+
+// Multi-snapshot MVS "story": Mol* interpolates the camera (and interpolatable
+// representation properties) between consecutive snapshots over transition_ms,
+// lingering linger_ms at each. This is MVS-native animation (not canvas3d spin).
+async function playStory(keyframes) {
+  if (!viewer || !mvs || !scene.pdbId || !Array.isArray(keyframes) || !keyframes.length) {
+    throw new Error("animate needs a loaded structure and a non-empty keyframes list");
+  }
+  const snapshots = keyframes.map((kf, i) => {
+    const b = mvs.MVSData.createBuilder();
+    buildSceneInto(b, mergeKeyframe(scene, kf));
+    return b.getState({
+      key: "kf" + i,
+      linger_duration_ms: kf.duration_ms != null ? kf.duration_ms : 1500,
+      transition_duration_ms: kf.transition_ms != null ? kf.transition_ms : 1000,
+    });
+  });
+  const multi = mvs.MVSData.createMultistate(snapshots, {
+    title: "tour", description: "agent-driven camera/property tour",
+  });
+  await viewer.loadMvsData(mvs.MVSData.toMVSJ(multi), "mvsj");
+}
+
+async function handleViewerCommand(command, args = {}, id = null) {
+  if (!viewer) {
+    console.warn("viewer not ready for", command);
+    if (window.onViewerResult) window.onViewerResult(command, false, "viewer not ready", id);
+    return;
+  }
+  try {
+    switch (command) {
+      case "load_structure":
+        scene.pdbId = (args.pdb_id || "").toUpperCase();
+        scene.assembly = args.assembly || null;
+        scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = [];
+        scene.focusSel = null; scene.camera = null; scene.rotation = null; scene.clip = null;
+        scene.measurements = []; scene.labels = [];
+        setViewerStatus("showing " + scene.pdbId + (scene.assembly ? " (assembly)" : ""));
+        await rebuild();
+        break;
+      case "set_representation":
+        if (args.selection) scene.extras.push({ selector: args.selection, type: args.type, color: args.color });
+        else { scene.baseRep = normRep(args.type); if (args.color) scene.baseColor = { color: args.color }; }
+        await rebuild();
+        break;
+      case "set_color": {
+        const col = args.scheme ? { scheme: args.scheme } : { color: args.color };
+        if (args.selection) scene.extras.push({ selector: args.selection, type: scene.baseRep, color: args.color });
+        else scene.baseColor = col;
+        await rebuild();
+        break;
+      }
+      case "highlight":
+        scene.extras.push({ selector: args.selection, type: "ball-and-stick", color: args.color || "orange" });
+        scene.focusSel = args.selection; scene.camera = null;
+        await rebuild();
+        break;
+      case "focus":
+        scene.focusSel = args.selection || null; scene.camera = null;  // focus supersedes explicit camera
+        await rebuild();
+        break;
+      case "set_camera":
+        scene.camera = { target: args.target, position: args.position, up: args.up };
+        await rebuild();
+        break;
+      case "rotate":
+        scene.rotation = matmul3(rotMatrix(args.axis, args.degrees), scene.rotation || [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        await rebuild();
+        break;
+      case "set_background":
+        scene.background = args.color;
+        await rebuild();
+        break;
+      case "clip":
+        scene.clip = args.off ? null : { axis: args.axis, offset: args.offset || 0, invert: args.invert };
+        await rebuild();
+        break;
+      case "spin":
+        scene.animate = (args.mode === "off" || !args.mode) ? null : { mode: args.mode, speed: args.speed };
+        applyAnimate();   // runtime only — no MVS rebuild needed
+        setViewerStatus("animation: " + (args.mode || "off"));
+        break;
+      case "measure_distance":
+        scene.measurements.push({ type: "distance", a: args.a, b: args.b });
+        await rebuild();
+        break;
+      case "measure_angle":
+        scene.measurements.push({ type: "angle", a: args.a, b: args.b, c: args.c });
+        await rebuild();
+        break;
+      case "label":
+        scene.labels.push({ selector: args.selection, text: args.text });
+        await rebuild();
+        break;
+      case "animate":
+        // MVS multi-snapshot tour: camera (+ interpolatable props) move between
+        // keyframes. Each keyframe is a partial override of the current scene.
+        await playStory(args.keyframes);
+        setViewerStatus("playing tour (" + (args.keyframes ? args.keyframes.length : 0) + " keyframes)");
+        break;
+      case "reset":
+        scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = [];
+        scene.focusSel = null; scene.camera = null; scene.rotation = null; scene.clip = null;
+        scene.background = null; scene.assembly = null; scene.animate = null;
+        scene.measurements = []; scene.labels = [];
+        await rebuild();
+        setViewerStatus("reset");
+        break;
+      default:
+        throw new Error("unknown viewer command: " + command);
+    }
+    if (window.onViewerResult) window.onViewerResult(command, true, null, id);   // ack ok
+  } catch (e) {
+    console.error("viewer command failed:", command, args, e);
+    setViewerStatus("viewer error on " + command + " (see console)");
+    if (window.onViewerResult) window.onViewerResult(command, false, String((e && e.message) || e), id);
+  }
+}
+
+window.handleViewerCommand = handleViewerCommand;
+window.addEventListener("DOMContentLoaded", initViewer);

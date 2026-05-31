@@ -1,0 +1,33 @@
+# Brain + API backbone (GPU-free; this is what the managed-fallback path needs)
+boto3>=1.40
+fastapi>=0.115
+uvicorn[standard]>=0.30
+websockets>=12
+
+# Agent loop: Strands Agents drives Claude on Bedrock with tool-use (the bio
+# lookups) plus the viewer-control tools that emit the viewer command protocol.
+strands-agents>=1.0
+
+# Voice input (push-to-talk): Amazon Transcribe streaming STT. Browser audio is
+# decoded to PCM via ffmpeg (must be on PATH). On-AWS, GPU-free.
+amazon-transcribe>=0.6
+
+# Amazon Nova 2 Sonic speech-to-speech backend (the /sonic endpoint, agent/sonic.py).
+# The bidirectional streaming API is NOT in boto3 — it needs the experimental
+# awslabs SDK (pulls smithy-aws-core + awscrt). Install only to use /sonic:
+#   pip install aws-sdk-bedrock-runtime
+# (left optional/commented so the rest of the server installs without it)
+# aws-sdk-bedrock-runtime
+
+# Real-time voice orchestration (VAD, barge-in, transport). Pin at integration
+# time — Pipecat's service module paths move between releases.
+#   pipecat-ai[aws,silero,websocket]
+#
+# Managed-fallback voice (GPU-free) uses Pipecat's AWS services:
+#   - STT: Amazon Transcribe streaming
+#   - TTS: Amazon Polly (also emits visemes for the phase-2 avatar)
+# Self-hosted voice swaps those for the NVIDIA NIM containers (see docker-compose.yml).
+#
+# Voice cloning (TTS_BACKEND=magpie) — NVIDIA Magpie TTS Zeroshot via the Riva client.
+# Works against the NVIDIA-hosted endpoint (NGC key) or a self-hosted Speech NIM:
+#   nvidia-riva-client>=2.17

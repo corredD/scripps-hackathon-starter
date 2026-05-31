@@ -1,0 +1,50 @@
+# Self-hosted voice stack: two NVIDIA Speech NIMs + the agent + a TLS proxy.
+# Requires a GPU host (g6e/g5) with the NVIDIA container toolkit, and NGC_API_KEY.
+# For the GPU-free managed path you don't need this file — just run agent/server.py
+# (text/image) or agent/pipeline.py with Transcribe+Polly.
+#
+# NOTE: confirm the exact NIM image tags + ports on build.nvidia.com before first
+# run (the deploy pages give the current `docker run` line). First start builds
+# TensorRT engines and can take ~30 min.
+
+services:
+  nim-asr:
+    image: nvcr.io/nim/nvidia/nemotron-asr-streaming:latest   # confirm tag on build.nvidia.com
+    runtime: nvidia
+    environment:
+      - NGC_API_KEY=${NGC_API_KEY}
+      - NIM_HTTP_API_PORT=9000
+      - NIM_GRPC_API_PORT=50051
+    ports: ["9000:9000", "50051:50051"]
+    deploy:
+      resources: { reservations: { devices: [{ capabilities: ["gpu"] }] } }
+
+  nim-tts:
+    # magpie-tts-zeroshot CLONES a voice from a reference clip; magpie-tts-multilingual
+    # does NOT support zero-shot cloning. Confirm the exact tag on build.nvidia.com.
+    image: nvcr.io/nim/nvidia/magpie-tts-zeroshot:latest
+    runtime: nvidia
+    environment:
+      - NGC_API_KEY=${NGC_API_KEY}
+      - NIM_HTTP_API_PORT=9000
+      - NIM_GRPC_API_PORT=50051
+    ports: ["9001:9000", "50052:50051"]
+    deploy:
+      resources: { reservations: { devices: [{ capabilities: ["gpu"] }] } }
+
+  agent:
+    build: ./agent
+    environment:
+      - AWS_REGION=${AWS_REGION:-us-west-2}        # creds via instance profile on EC2
+      - BEDROCK_MODEL_ID=${BEDROCK_MODEL_ID:-us.anthropic.claude-sonnet-4-6}
+      - NIM_ASR_URL=http://nim-asr:9000
+      - NIM_TTS_URL=http://nim-tts:9000
+    depends_on: [nim-asr, nim-tts]
+    ports: ["8000:8000", "8765:8765"]
+
+  caddy:
+    image: caddy:2
+    environment: [DOMAIN=${DOMAIN}]
+    ports: ["443:443", "80:80"]
+    volumes: ["./infra/Caddyfile:/etc/caddy/Caddyfile"]
+    depends_on: [agent]

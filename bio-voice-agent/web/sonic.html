@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nova 2 Sonic — speech-to-speech + Mol*</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/molstar@5/build/viewer/molstar.css" />
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px/1.5 system-ui, sans-serif; background: #0f1216; color: #e6e9ef;
+         display: flex; flex-direction: column; }
+  header { padding: 12px 18px; border-bottom: 1px solid #232a33; }
+  header b { color: #b58cf6; }
+  #main { flex: 1; display: flex; min-height: 0; }
+  #side { display: flex; flex-direction: column; width: 42%; min-width: 360px;
+          border-right: 1px solid #232a33; min-height: 0; }
+  #log { flex: 1; overflow-y: auto; padding: 16px; }
+  .turn { margin: 0 0 12px; }
+  .you { color: #9bd; } .asst { white-space: pre-wrap; }
+  .tool { color: #d6a44c; font-size: 13px; font-style: italic; }
+  .viewer { color: #7ee0b8; font-size: 12px; font-style: italic; }
+  .err { color: #e0708a; font-size: 13px; }
+  #status { font-size: 12px; color: #7d8794; padding: 0 16px 6px; }
+  form { display: flex; gap: 8px; padding: 12px 16px; background: #0f1216; border-top: 1px solid #232a33; }
+  input[type=text] { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #2c3540;
+                     background: #161b22; color: #e6e9ef; }
+  button { padding: 10px 14px; border-radius: 8px; border: 0; background: #6f42c1; color: #fff; cursor: pointer; }
+  button.ghost { background: #232a33; }
+  button.rec { background: #e0405a; }
+  #viewerwrap { flex: 1; position: relative; min-width: 0; }
+  #viewer { position: absolute; inset: 0; }
+  #vstatus { position: absolute; left: 10px; bottom: 8px; z-index: 10; font-size: 12px; color: #7ee0b8;
+             background: rgba(15,18,22,.7); padding: 2px 8px; border-radius: 6px; pointer-events: none; }
+</style>
+</head>
+<body>
+  <header>
+    <b>Amazon Nova 2 Sonic</b> · speech-to-speech — <b>hold 🎤 (or spacebar) and ask</b> to load/style a
+    structure. Typed text is context only (no spoken reply). Tool calls are logged below.
+  </header>
+  <div id="main">
+    <div id="side">
+      <div id="log"></div>
+      <div id="status">connecting…</div>
+      <form id="f">
+        <input type="text" id="q" placeholder="(optional) inject context — e.g. 'my focus is the active site'" autocomplete="off" />
+        <button type="button" class="ghost" id="micBtn" title="Hold to talk (or hold spacebar)">🎤 hold to talk</button>
+        <button type="button" class="ghost" id="muteBtn" title="Toggle playback">🔊</button>
+        <button type="submit">Send text</button>
+      </form>
+    </div>
+    <div id="viewerwrap">
+      <div id="viewer"></div>
+      <div id="vstatus">viewer loading…</div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/molstar@5/build/viewer/molstar.js"></script>
+  <script src="/static/viewer.js"></script>
+  <script src="/static/sonic_client.js"></script>
+</body>
+</html>

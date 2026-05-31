@@ -47,6 +47,12 @@ ATTN = os.environ.get("QWEN_ATTN", "flash_attention_2")
 COMPILE = os.environ.get("QWEN_COMPILE", "0") != "0"  # legacy naive torch.compile (no gain)
 XVECTOR = os.environ.get("QWEN_XVECTOR", "0") == "1"  # x-vector-only: faster, lower fidelity
 STREAM_OPT = os.environ.get("QWEN_STREAM_OPT", "1") != "0"  # dffdeeq fork: ~6x via compiled decoder/talker/codebook + no HF generate() overhead
+# torch.compile mode for the streaming opt. Default drops inductor CUDA-graphs:
+# cudagraphs + the varying clause lengths of real narration triggers a device-side
+# assert ("probability tensor contains inf/nan" / "ptrs not allocated in pool")
+# that POISONS the CUDA context so every later /synthesize 500s. Autotuned kernels
+# (the actual speedup) are kept; only the fragile graph capture is dropped.
+STREAM_COMPILE_MODE = os.environ.get("QWEN_COMPILE_MODE", "max-autotune-no-cudagraphs")
 
 
 def _maybe_compile(model):
@@ -107,11 +113,18 @@ def startup():
     # also works on upstream qwen-tts (where the method doesn't exist).
     if STREAM_OPT and hasattr(_model, "enable_streaming_optimizations"):
         try:
-            print("[qwen] enabling streaming optimizations (max-autotune compile; "
+            # Belt-and-suspenders: also disable inductor CUDA-graphs globally, since
+            # max-autotune can re-enable them regardless of the mode string.
+            try:
+                import torch._inductor.config as _ic
+                _ic.triton.cudagraphs = False
+            except Exception:  # noqa: BLE001
+                pass
+            print(f"[qwen] enabling streaming optimizations (compile_mode={STREAM_COMPILE_MODE}; "
                   "first warmup is slow) …")
             _model.enable_streaming_optimizations(
                 decode_window_frames=300, use_compile=True, use_cuda_graphs=False,
-                compile_mode="max-autotune", use_fast_codebook=True,
+                compile_mode=STREAM_COMPILE_MODE, use_fast_codebook=True,
                 compile_codebook_predictor=True, compile_talker=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[qwen] enable_streaming_optimizations failed: {exc!r}")

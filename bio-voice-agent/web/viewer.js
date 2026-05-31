@@ -26,7 +26,12 @@ const scene = {
   animate: null,         // {mode:"spin"|"rock", speed}
   measurements: [],      // [{type:"distance",a,b} | {type:"angle",a,b,c}]
   labels: [],            // [{selector, text}]
+  emphasis: null,        // {selector,color?} currently "pointed at" (emissive glow); replaces prior
 };
+
+// Emissive glow level for the "emphasize" overlay (0..1). Mirrors the MVS color
+// custom-channel pattern: representation params are set via .custom().
+const EMPHASIS_EMISSIVE = 0.85;
 
 async function initViewer() {
   viewer = await molstar.Viewer.create("viewer", {
@@ -93,8 +98,11 @@ function applyAnimate() {
   if (!viewer) return;
   const a = scene.animate;
   const name = a ? a.mode : "off";
-  const params = name === "spin" ? { speed: a.speed != null ? a.speed : 0.3 }
-    : name === "rock" ? { speed: a.speed != null ? a.speed : 0.5, angle: 15 } : {};
+  // spin/rock REQUIRE an axis (Vec3, camera space) — without it the trackball
+  // tick dereferences axis[0] on undefined and throws. Default [0,-1,0] (Y).
+  const AXIS = [0, -1, 0];
+  const params = name === "spin" ? { speed: a.speed != null ? a.speed : 0.3, axis: AXIS }
+    : name === "rock" ? { speed: a.speed != null ? a.speed : 0.5, angle: 15, axis: AXIS } : {};
   try { viewer.plugin.canvas3d?.setProps({ trackball: { animate: { name, params } } }); }
   catch (e) { console.warn("animate failed", e); }
 }
@@ -135,6 +143,28 @@ function buildSceneInto(b, s) {
   }
   for (const l of (s.labels || [])) {
     structure.component({ selector: toMvsSelector(l.selector) }).label({ text: l.text });
+  }
+
+  // "Emphasize" overlay: a glowing copy of the named selection so the agent can
+  // point at what it's currently talking about. Drawn as ball-and-stick for
+  // small things (ligand/atom/single residue) so they pop, else as the base rep,
+  // with an emissive boost. Crucially we DON'T touch focus/camera here, so adding
+  // it is an additive MVS delta (no reframe, no re-fetch — molstar reconciles).
+  if (s.emphasis && s.emphasis.selector !== undefined) {
+    const sel = s.emphasis.selector;
+    const small = typeof sel === "string"
+      ? (sel === "ligand" || sel === "ion" || sel === "water")
+      : !!(sel && (sel.ligand || sel.atom || sel.auth_seq_id != null));
+    // Emissive lives on the representation NODE's custom (the MVS loader merges
+    // custom.molstar_representation_params into the rep's type params). There's no
+    // .custom() method — pass it inline; representation() spreads extra keys onto
+    // the node. (color/opacity are separate child nodes, added via .color().)
+    const er = structure.component({ selector: toMvsSelector(sel) })
+      .representation({
+        type: small ? "ball_and_stick" : s.baseRep,
+        custom: { molstar_representation_params: { emissive: EMPHASIS_EMISSIVE } },
+      });
+    if (s.emphasis.color) er.color({ color: s.emphasis.color });
   }
 
   if (s.camera) {
@@ -207,7 +237,7 @@ async function handleViewerCommand(command, args = {}, id = null) {
         scene.assembly = args.assembly || null;
         scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = [];
         scene.focusSel = null; scene.camera = null; scene.rotation = null; scene.clip = null;
-        scene.measurements = []; scene.labels = [];
+        scene.measurements = []; scene.labels = []; scene.emphasis = null;
         setViewerStatus("showing " + scene.pdbId + (scene.assembly ? " (assembly)" : ""));
         await rebuild();
         break;
@@ -230,6 +260,14 @@ async function handleViewerCommand(command, args = {}, id = null) {
         break;
       case "focus":
         scene.focusSel = args.selection || null; scene.camera = null;  // focus supersedes explicit camera
+        await rebuild();
+        break;
+      case "emphasize":
+        // Glow the named part WITHOUT moving the camera (additive MVS delta).
+        // Replaces any prior emphasis -> a spotlight that follows the narration.
+        // {clear:true} or no selection turns it off.
+        scene.emphasis = (args.clear || (!args.selection && args.selection !== "all"))
+          ? null : { selector: args.selection, color: args.color };
         await rebuild();
         break;
       case "set_camera":
@@ -275,7 +313,7 @@ async function handleViewerCommand(command, args = {}, id = null) {
         scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = [];
         scene.focusSel = null; scene.camera = null; scene.rotation = null; scene.clip = null;
         scene.background = null; scene.assembly = null; scene.animate = null;
-        scene.measurements = []; scene.labels = [];
+        scene.measurements = []; scene.labels = []; scene.emphasis = null;
         await rebuild();
         setViewerStatus("reset");
         break;

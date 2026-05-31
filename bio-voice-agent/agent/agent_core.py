@@ -212,6 +212,16 @@ def _viewer_tools(emit: Callable[[str, dict], None]) -> list:
         return emit("highlight", args)
 
     @tool
+    def viewer_emphasize(selection: dict, color: str | None = None) -> str:
+        """Make a part GLOW to point at what you're talking about RIGHT NOW, WITHOUT moving the camera (unlike viewer_highlight/viewer_focus, which reframe). Use it like a finger: as you name a feature, emphasize it; emphasizing something new moves the glow there. selection is a keyword ("ligand") or object like {"chain":"A"} / {"ligand":"HEM"} / {"resi_range":[40,76]}."""
+        if (err := _bad_selection(selection)):
+            return f"Bad selection: {err}"
+        args: dict = {"selection": selection}
+        if color:
+            args["color"] = color
+        return emit("emphasize", args)
+
+    @tool
     def viewer_reset() -> str:
         """Clear highlights and return to the default view of the structure."""
         return emit("reset", {})
@@ -252,7 +262,7 @@ def _viewer_tools(emit: Callable[[str, dict], None]) -> list:
         return emit("animate", {"keyframes": keyframes})
 
     return [viewer_load_structure, viewer_set_representation, viewer_set_color,
-            viewer_focus, viewer_highlight, viewer_reset,
+            viewer_focus, viewer_highlight, viewer_emphasize, viewer_reset,
             viewer_set_camera, viewer_rotate, viewer_spin, viewer_set_background,
             viewer_clip, viewer_measure_distance, viewer_measure_angle, viewer_label,
             viewer_animate]
@@ -341,7 +351,7 @@ def build_agent(emit_viewer: Callable[[str, dict], None], callback_handler=None,
                 emit_app: Callable[[str, dict], str] | None = None,
                 profile: str | None = None, region: str = "us-west-2",
                 model_id: str = DEFAULT_MODEL, messages: list | None = None,
-                extra_tools: list | None = None) -> Agent:
+                extra_tools: list | None = None, system_suffix: str | None = None) -> Agent:
     """Construct an agent: data tools + viewer tools bound to emit_viewer.
 
     `emit_app(action, args)`, when provided, adds embodied-agent / app-control
@@ -371,5 +381,9 @@ def build_agent(emit_viewer: Callable[[str, dict], None], callback_handler=None,
     tools = DATA_TOOLS + _viewer_tools(emit_viewer) + (extra_tools or [])
     if emit_app is not None:
         tools += _app_tools(emit_app)
-    return Agent(model=model, tools=tools, system_prompt=SYSTEM_PROMPT,
+    # `system_suffix` lets a transport append channel-specific guidance (e.g. the
+    # /chat inline-emphasis markup) WITHOUT leaking it to others (Nova S2S on
+    # /sonic would read the bracket markup aloud).
+    sys_prompt = SYSTEM_PROMPT + ("\n\n" + system_suffix if system_suffix else "")
+    return Agent(model=model, tools=tools, system_prompt=sys_prompt,
                  callback_handler=callback_handler, messages=messages or [])

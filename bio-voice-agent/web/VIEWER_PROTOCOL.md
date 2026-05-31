@@ -32,6 +32,7 @@ does not support.
 | `set_color` | `{ "scheme"?: "chain-id\|hydrophobicity\|secondary-structure\|b-factor", "color"?: "<name>", "selection"?: <sel> }` | Recolor the structure or a selection. |
 | `focus` | `{ "selection"?: <sel> }` | Frame the whole structure, or zoom to a selection. |
 | `highlight` | `{ "selection": <sel>, "color"?: "<name>" }` | Call out residues/ligand/chain being discussed. |
+| `emphasize` | `{ "selection": <sel>, "color"?: "<name>" }` or `{ "clear": true }` | Make a selection GLOW (emissive overlay) WITHOUT moving the camera; a new `emphasize` moves the glow there. On `/chat` these are generated from inline `[emph:…]` narration markup and ride the matching audio clip so the glow tracks the spoken words (see below). |
 | `set_camera` | `{ "target": [x,y,z], "position": [x,y,z], "up"?: [x,y,z] }` | Set an exact camera viewpoint (MVS `camera`). Supersedes `focus`. |
 | `rotate` | `{ "axis": "x\|y\|z", "degrees": <n> }` | Rotate the structure about its centroid (MVS `transform`); accumulates. |
 | `spin` | `{ "mode": "spin\|rock\|off", "speed"?: <n> }` | Runtime camera animation (Mol\* `canvas3d` trackball). Not MVS. |
@@ -67,6 +68,19 @@ Notes: `set_camera`/`focus` are mutually exclusive (last wins). `rotate` accumul
 across calls. `spin` is a viewer runtime setting (re-applied after each scene load),
 so clients without it can ignore it. All of these map to MVS builder nodes except
 `spin` (Mol\* canvas3d).
+
+### Inline emphasis markup (`/chat` narration)
+
+On the streaming `/chat` transport the agent points at things **while it talks**
+by wrapping a phrase in `[emph:SELECTOR] … [/emph]` inside its spoken reply. The
+server strips the tags from both the displayed text and the TTS audio, and turns
+each opening tag into an `emphasize` command **attached to the audio clip that
+carries the wrapped phrase** (the `emph` field on the `audio` event). The client
+applies it when that clip starts playing, so the glow lands on the words as they
+are spoken. The glow persists until the next emphasis or a `load_structure`/
+`reset`. `SELECTOR` is a keyword (`ligand`) or a compact `key=value`:
+`chain=A`, `ligand=HEM`, `resi=49`, `resi=40-76`, `atom=CA`. (Not emitted on
+`/sonic`, where the model speaks its own text and would read the brackets aloud.)
 
 ### Selection spec (`<sel>`)
 

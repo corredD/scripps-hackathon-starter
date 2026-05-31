@@ -59,6 +59,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from agent_core import DEFAULT_MODEL, build_agent
+from system_prompt import EMPH_MARKUP_PROMPT
 
 PROFILE = os.environ.get("AWS_PROFILE")
 REGION = os.environ.get("AWS_REGION", "us-west-2")
@@ -81,6 +82,85 @@ _SENTENCE = re.compile(r"(.+?(?:[!?…\n]|(?<!\d)\.(?!\d)))(\s+|$)", re.S)
 # speaking sooner — this is the main time-to-first-audio win. The rest of the
 # turn uses _SENTENCE for natural prosody.
 _CLAUSE = re.compile(r"(.{12,}?(?:[!?…\n,;:—–]|(?<!\d)\.(?!\d)))(\s+|$)", re.S)
+
+# --- Inline emphasis markup ------------------------------------------------
+# On /chat the agent points WHILE it talks by wrapping a phrase in
+# [emph:SELECTOR] ... [/emph]. We strip the tags from the spoken/displayed text
+# and turn each opening tag into an "emphasize" viewer command that the client
+# fires when the matching audio clip starts playing — so the glow tracks the
+# voice. (NOTE: the tag's colon would otherwise fool _CLAUSE, so we strip BEFORE
+# clause-splitting and remember each tag's character position to time it.)
+_EMPH_OPEN = re.compile(r"\[emph:([^\]]*)\]", re.I)
+_EMPH_CLOSE = re.compile(r"\[/emph\]", re.I)
+_EMPH_KEYWORDS = {"all", "polymer", "protein", "nucleic", "branched",
+                  "ligand", "ion", "water", "coarse"}
+_UNSET = object()   # speak(emph=_UNSET) -> no glow change for this clip
+
+
+def _parse_emph_sel(inner: str):
+    """[emph:SEL] inner -> a VIEWER PROTOCOL selection (keyword str or dict), or
+    None for an unparseable/empty selector (treated as a clear)."""
+    s = (inner or "").strip().strip("{}\"' ")
+    if not s:
+        return None
+    if "=" in s:
+        k, _, v = s.partition("=")
+        k, v = k.strip().lower(), v.strip().strip("\"'")
+        if not v:
+            return None
+        if k == "chain":
+            return {"chain": v}
+        if k in ("ligand", "lig"):
+            return {"ligand": v}
+        if k == "atom":
+            return {"atom": v.upper()}
+        if k in ("resi", "residue", "res", "seq"):
+            try:
+                if "-" in v:
+                    a, _, b = v.partition("-")
+                    return {"resi_range": [int(a), int(b)]}
+                return {"auth_seq_id": int(v)}
+            except ValueError:
+                return None
+        return None
+    low = s.lower()
+    return low if low in _EMPH_KEYWORDS else None
+
+
+def _could_be_tag(rest: str) -> bool:
+    """True if `rest` (starting at a '[') might still grow into an emph tag, so we
+    should hold it back rather than emit a partial tag as literal text."""
+    r = rest.lower()
+    return "[emph:".startswith(r) or r.startswith("[emph:") or "[/emph]".startswith(r)
+
+
+def _emph_scan(s: str):
+    """Split a text stream into ordered items, deferring a trailing partial tag.
+
+    Returns (items, held) where items is a list of ("text", str) | ("open", sel)
+    | ("close",), and `held` is an unfinished tag prefix to prepend next time.
+    """
+    items: list = []
+    i, n = 0, len(s)
+    while i < n:
+        j = s.find("[", i)
+        if j == -1:
+            items.append(("text", s[i:]))
+            return items, ""
+        if j > i:
+            items.append(("text", s[i:j]))
+        m = _EMPH_OPEN.match(s, j) or _EMPH_CLOSE.match(s, j)
+        if m:
+            items.append(("open", _parse_emph_sel(m.group(1)))
+                         if m.re is _EMPH_OPEN else ("close",))
+            i = m.end()
+            continue
+        rest = s[j:]
+        if "]" not in rest and _could_be_tag(rest):
+            return items, rest            # incomplete tag still streaming — hold it
+        items.append(("text", "["))       # a bare '[' that isn't our markup
+        i = j + 1
+    return items, ""
 
 # Each turn gets a monotonic id. The agent's callbacks read it via this
 # contextvar; because asyncio.to_thread copies the context into the worker
@@ -193,7 +273,8 @@ async def chat(ws: WebSocket):
     history: list = []   # committed conversation; each turn runs a fresh agent
     try:
         build_agent(emit_viewer, on_event, emit_app=emit_app, profile=PROFILE,
-                    region=REGION, model_id=_model_id())  # validate creds/config early
+                    region=REGION, model_id=_model_id(),
+                    system_suffix=EMPH_MARKUP_PROMPT)  # validate creds/config early
     except Exception as exc:  # noqa: BLE001
         await send({"type": "error", "message": f"agent init failed: {exc!r}"})
         await ws.close()
@@ -260,7 +341,7 @@ async def chat(ws: WebSocket):
     # Tell the client which voices exist + which is active (populates the dropdown).
     await send({"type": "voices", "available": list(voices), "active": active_voice["name"]})
 
-    async def speak(text: str, backend=None) -> None:
+    async def speak(text: str, backend=None, emph=_UNSET) -> None:
         b = backend or voices.get(active_voice["name"])
         if not (b and text.strip()):
             return
@@ -269,30 +350,58 @@ async def chat(ws: WebSocket):
         except Exception as exc:  # noqa: BLE001 — don't let a TTS hiccup kill the turn
             await send({"type": "error", "message": f"TTS error: {exc!r}"})
             return
-        await send({"type": "audio", "mime": mime,
-                    "audio_b64": base64.b64encode(audio).decode()})
+        ev = {"type": "audio", "mime": mime,
+              "audio_b64": base64.b64encode(audio).decode()}
+        # Inline-emphasis: carry the glow change on the clip so the client can
+        # apply it exactly when this clause starts playing (None = clear).
+        if emph is not _UNSET:
+            ev["emph"] = emph
+        await send(ev)
 
     # Single drainer: forwards events for the current turn, drops stale ones, and
     # owns the clause buffer / TTS so there is exactly one place that speaks.
+    # buf/produced/spoken count CLEAN chars (emphasis markup already stripped);
+    # emph_hold keeps a partial tag spanning token boundaries; pending_emph holds
+    # (char_position, selection|None) so each glow change rides its clause's clip.
     buf = ""
     spoke = False
+    emph_hold = ""
+    produced = 0          # clean chars appended to the speak stream this turn
+    spoken = 0            # clean chars already sent to speak() this turn
+    pending_emph: list = []   # [(trigger_pos, selection|None)] not yet spoken
 
     async def drainer() -> None:
-        nonlocal buf, spoke
+        nonlocal buf, spoke, emph_hold, produced, spoken
         while True:
             ev = await queue.get()
             kind, tid = ev[0], ev[1]
             if tid != state["turn"]:
                 continue                       # event from a superseded turn — drop
             if kind == "token":
-                await send({"type": "token", "text": ev[2]})
-                buf += ev[2]
+                items, emph_hold = _emph_scan(emph_hold + ev[2])
+                for kind2, *rest in items:
+                    if kind2 == "text" and rest[0]:
+                        await send({"type": "token", "text": rest[0]})
+                        buf += rest[0]
+                        produced += len(rest[0])
+                    elif kind2 == "open":
+                        pending_emph.append((produced, rest[0]))
+                    # "close" ([/emph]) is strip-only: the glow persists until the
+                    # next emphasis (or a load/reset), so phrase+close in one clause
+                    # still shows the glow rather than instantly clearing it.
                 while (m := (_SENTENCE if spoke else _CLAUSE).match(buf)):
                     if state["turn"] != tid:   # interrupted mid-clause
                         buf = ""
                         break
-                    await speak(m.group(1))
+                    boundary = spoken + m.end()
+                    # glow changes whose tag sits in this clause ride its clip;
+                    # the last one wins (it's the state by clause end).
+                    emph = _UNSET
+                    while pending_emph and pending_emph[0][0] < boundary:
+                        emph = pending_emph.pop(0)[1]
+                    await speak(m.group(1), emph=emph)
                     spoke = True
+                    spoken = boundary
                     buf = buf[m.end():]
             elif kind == "say":                # immediate filler line — always Polly
                 await speak(ev[2], backend=filler_voice)
@@ -305,9 +414,17 @@ async def chat(ws: WebSocket):
             elif kind == "error":
                 await send({"type": "error", "message": ev[2]})
             elif kind == "done":
-                if state["turn"] == tid and buf.strip():
-                    await speak(buf)
-                buf, spoke = "", False
+                if state["turn"] == tid:
+                    if emph_hold:              # an unterminated tag -> speak literally
+                        buf += emph_hold
+                    if buf.strip():
+                        emph = _UNSET
+                        while pending_emph:
+                            emph = pending_emph.pop(0)[1]
+                        await speak(buf, emph=emph)
+                buf, spoke, emph_hold = "", False, ""
+                produced, spoken = 0, 0
+                pending_emph.clear()
                 await send({"type": "done"})
 
     def start_turn(text: str) -> None:
@@ -316,16 +433,18 @@ async def chat(ws: WebSocket):
         turn runs its OWN agent seeded from committed history (Strands' Agent
         isn't reentrant); history is committed only when the turn finishes
         uninterrupted, so an interrupted turn doesn't pollute memory."""
-        nonlocal buf, spoke
+        nonlocal buf, spoke, emph_hold, produced, spoken
         state["turn"] += 1
         tid = state["turn"]
-        buf, spoke = "", False
+        buf, spoke, emph_hold = "", False, ""
+        produced, spoken = 0, 0
+        pending_emph.clear()
         if FILLER_ENABLED:
             queue.put_nowait(("say", tid, random.choice(_FILLERS)))
         _turn_var.set(tid)   # copied into the worker thread by create_task/to_thread
         turn_agent = build_agent(emit_viewer, on_event, emit_app=emit_app, profile=PROFILE,
                                  region=REGION, model_id=_model_id(), messages=list(history),
-                                 extra_tools=mcp_tools)
+                                 extra_tools=mcp_tools, system_suffix=EMPH_MARKUP_PROMPT)
 
         async def run_agent():
             def work():
@@ -373,7 +492,9 @@ async def chat(ws: WebSocket):
                 # its own audio. The orphaned agent thread finishes in the
                 # background and its events are dropped by id.
                 state["turn"] += 1
-                buf, spoke = "", False
+                buf, spoke, emph_hold = "", False, ""
+                produced, spoken = 0, 0
+                pending_emph.clear()
                 await send({"type": "interrupted"})
             elif mtype in ("user_text", "text"):
                 text = (msg.get("text") or "").strip()

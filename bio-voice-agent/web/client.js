@@ -52,7 +52,7 @@ function handle(ev) {
     adaEl.textContent += ev.text;
     log.scrollTop = log.scrollHeight;
   } else if (ev.type === "audio") {
-    enqueueAudio(ev.audio_b64, ev.mime);
+    enqueueAudio(ev.audio_b64, ev.mime, ev.emph);
   } else if (ev.type === "voices") {
     // Populate the dropdown with the backends the server actually has.
     if (voiceSel) {
@@ -115,17 +115,24 @@ const audioQueue = [];
 let audioPlaying = false;
 let currentAudio = null;   // the <audio> currently playing (for barge-in)
 
-function enqueueAudio(b64, mime) {
+function enqueueAudio(b64, mime, emph) {
   if (!audioOn) return;
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  audioQueue.push(URL.createObjectURL(new Blob([bytes], { type: mime || "audio/mpeg" })));
+  // emph (when present) is the glow change that goes with THIS clip — applied
+  // at playback start so the emphasis tracks the spoken words. undefined = no
+  // change; null = clear the glow; object = a selection to emphasize.
+  audioQueue.push({ url: URL.createObjectURL(new Blob([bytes], { type: mime || "audio/mpeg" })), emph });
   if (!audioPlaying) playNext();
 }
 
 function playNext() {
-  const url = audioQueue.shift();
-  if (!url) { audioPlaying = false; currentAudio = null; return; }
+  const item = audioQueue.shift();
+  if (!item) { audioPlaying = false; currentAudio = null; return; }
+  const url = item.url;
   audioPlaying = true;
+  if (item.emph !== undefined && window.handleViewerCommand) {
+    window.handleViewerCommand("emphasize", item.emph === null ? { clear: true } : { selection: item.emph });
+  }
   const a = new Audio(url);
   currentAudio = a;
   const next = () => { URL.revokeObjectURL(url); playNext(); };

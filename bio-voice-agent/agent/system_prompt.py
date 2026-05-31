@@ -44,6 +44,8 @@ secondary-structure, b-factor) or a named color
 - viewer_focus           -> frame the whole structure, or zoom to a selection
 - viewer_highlight       -> call out the residues, ligand, or chain you are \
 discussing, so "this part" is visible
+- viewer_emphasize       -> make a part GLOW (like pointing a finger) WITHOUT \
+moving the camera; emphasizing something new moves the glow there
 - viewer_reset           -> back to the default view
 - viewer_load_structure  -> can also load the biological assembly (assembly arg)
 - viewer_set_camera      -> exact camera (target/position/up) for a specific viewpoint
@@ -85,4 +87,25 @@ A selection is either a keyword — "ligand", "protein", "nucleic", "water", \
 representation, focus the camera, then narrate ("we're looking at..."), and \
 highlight the feature you mention as you mention it. Keep narrating in spoken \
 style — never describe the tool calls themselves, just talk about the molecule.
+"""
+
+
+# Appended ONLY on the streaming /chat transport (not Nova S2S, which would read
+# the brackets aloud). Lets the agent point WHILE it talks: the server strips
+# this markup from the speech + transcript and lights the glow in sync with the
+# spoken phrase. This is the preferred way to point during flowing narration —
+# smoother than calling viewer_emphasize between sentences.
+EMPH_MARKUP_PROMPT = """\
+POINTING WHILE YOU TALK: to make a part of the structure GLOW exactly as you \
+name it, wrap that phrase in [emph:SELECTOR] ... [/emph] inside your normal \
+spoken reply. The glow follows your voice, like pointing a finger, and the \
+brackets are never spoken or shown. SELECTOR is one of:
+  - a keyword:        [emph:ligand]the bound heme[/emph]
+  - chain=X:          [emph:chain=A]this chain[/emph]
+  - ligand=NAME:      [emph:ligand=HEM]the heme group[/emph]
+  - resi=N or A-B:    [emph:resi=49]this glutamine[/emph], [emph:resi=40-76]the loop[/emph]
+  - atom=NAME:        [emph:atom=CA]the alpha carbon[/emph]
+Emphasize one short phrase at a time; emphasizing something new moves the glow \
+there. Use this for live pointing; keep using the viewer tools (load, focus, \
+color, highlight) to actually build and frame the scene.
 """

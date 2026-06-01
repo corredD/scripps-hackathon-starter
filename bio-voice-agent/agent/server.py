@@ -439,7 +439,10 @@ async def chat(ws: WebSocket):
         buf, spoke, emph_hold = "", False, ""
         produced, spoken = 0, 0
         pending_emph.clear()
-        if FILLER_ENABLED:
+        # The filler is a Polly clip for instant feedback. In "Art mode" (the pure
+        # cloned voice) the user wants NO Polly at all, so skip it — the system
+        # prompt's opener-first rule makes Art's own first clause the opening sound.
+        if FILLER_ENABLED and active_voice["name"] != "cloned":
             queue.put_nowait(("say", tid, random.choice(_FILLERS)))
         _turn_var.set(tid)   # copied into the worker thread by create_task/to_thread
         turn_agent = build_agent(emit_viewer, on_event, emit_app=emit_app, profile=PROFILE,

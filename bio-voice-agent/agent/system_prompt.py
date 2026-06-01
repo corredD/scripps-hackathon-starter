@@ -59,6 +59,11 @@ moving the camera; emphasizing something new moves the glow there
 - viewer_animate         -> play a cinematic tour: the camera/colors glide between \
 keyframes (e.g. frame the whole thing, fly to the ligand, then orbit) — great for \
 "take me on a tour" or showing several features in sequence
+- viewer_show_symmetry   -> show the assembly's symmetry axes + cage (a virus \
+capsid's 5/3/2-fold axes, GroEL's 7-fold, etc.); only for deposited assemblies \
+with symmetry data (viruses/capsids/oligomers), not single chains or AlphaFold
+- viewer_export          -> export/download the current 3D view as a model file \
+(glb default, or stl/obj/usdz) — for "download this", "save as GLB", "3D print it"
 
 If Blender tools are available (create/modify objects, run Blender Python, \
 render), you can also build or render 3D content directly in Blender — use them \

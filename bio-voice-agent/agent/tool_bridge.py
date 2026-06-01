@@ -139,6 +139,15 @@ def viewer_tool_specs() -> list[dict]:
               {"a": sel, "b": sel, "c": sel}, ["a", "b", "c"]),
         _spec("label", "Place a text label on a selection.",
               {"text": {"type": "string"}, "selection": sel}, ["text", "selection"]),
+        _spec("export_geometry",
+              "Export the current 3D view as a downloadable model file (glb=glTF binary default, stl, obj, usdz). "
+              "Whatever is on screen is exported. Use for download / save / 3D-print / export.",
+              {"format": {"type": "string", "enum": ["glb", "stl", "obj", "usdz"]}}),
+        _spec("show_symmetry",
+              "Show (or hide with show=false) the assembly's symmetry axes + cage (e.g. an icosahedral "
+              "virus capsid's 5/3/2-fold axes, or GroEL's 7-fold). Loads the biological assembly; only "
+              "works for deposited PDB entries with RCSB symmetry data (viruses/capsids/oligomers).",
+              {"show": {"type": "boolean"}}),
         _spec("animate",
               "Play a cinematic tour: the camera (and colors) glide smoothly between keyframes. "
               "Use for 'take me on a tour', 'orbit around it', 'fly to the active site then pull back'.",
@@ -248,6 +257,8 @@ _VIEWER_ROUTES: dict[str, Callable[[dict], tuple[str, dict]]] = {
                                                   "b": _norm_selection(a.get("b")),
                                                   "c": _norm_selection(a.get("c"))}),
     "label": lambda a: ("label", {"text": a.get("text"), "selection": _norm_selection(a.get("selection"))}),
+    "show_symmetry": lambda a: ("show_symmetry", {"show": a.get("show", True)}),
+    "export_geometry": lambda a: ("export_geometry", {"format": (a.get("format") or "glb").lower()}),
     "animate": lambda a: ("animate", {"keyframes": [
         {**kf, **({"focus": _norm_selection(kf["focus"])} if "focus" in kf else {})}
         for kf in (a.get("keyframes") or [])]}),

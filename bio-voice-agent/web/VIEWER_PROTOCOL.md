@@ -42,6 +42,8 @@ does not support.
 | `measure_angle` | `{ "a": <sel>, "b": <sel>, "c": <sel> }` | Draw the angle a–b–c (MVS `primitives().angle`). |
 | `label` | `{ "selection": <sel>, "text": "..." }` | Place a text label on a selection (MVS `component().label`). |
 | `animate` | `{ "keyframes": [ <keyframe>, ... ] }` | Play a cinematic tour: a multi-snapshot MVS story where the camera (and interpolatable properties) glide between keyframes (MVS `MVSData.createMultistate`). |
+| `export_geometry` | `{ "format"?: "glb"\|"stl"\|"obj"\|"usdz" }` | Download the **current view** as a model file (default `glb`). **Imperative** (not MVS): uses molstar's `GeometryControls.exportGeometry()` and triggers a browser download of the returned blob. Requires a build that exposes `molstar.GeometryControls` (the vendored molstar-proto build does). |
+| `show_symmetry` | `{ "show"?: true\|false }` | Show/hide the assembly **symmetry axes + cage** (rotation axes of a symmetric complex — e.g. an icosahedral capsid's 5/3/2-fold axes). Loads the biological assembly; **imperative** (not MVS): applies the `preset-structure-representation-assembly-symmetry` preset and is re-applied after each rebuild. Only works for deposited PDB entries with RCSB symmetry data (viruses/capsids/oligomers). |
 | `reset` | `{}` | Clear everything and return to the default view. |
 
 ### Animation keyframe (`<keyframe>`)

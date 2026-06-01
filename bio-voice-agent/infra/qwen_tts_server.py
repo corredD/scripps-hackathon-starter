@@ -120,6 +120,25 @@ def startup():
                 _ic.triton.cudagraphs = False
             except Exception:  # noqa: BLE001
                 pass
+            # Real narration feeds varying clause LENGTHS, so dynamo recompiles the
+            # talker/decoder per length and hits recompile_limit (default 8) — each
+            # max-autotune recompile costs many seconds, so /synthesize stalls for
+            # minutes (GPU near-idle: it's CPU-side recompiling, not generating).
+            # Raise the ceiling so automatic-dynamic-shapes (kicks in after a dim
+            # recompiles ~twice) has room to generalize to ONE shape-agnostic graph;
+            # QWEN_DYNAMO_FORCE_DYNAMIC=1 forces dynamic from the first compile.
+            try:
+                import torch._dynamo as _td
+                _td.config.recompile_limit = int(os.environ.get("QWEN_RECOMPILE_LIMIT", "128"))
+                if hasattr(_td.config, "cache_size_limit"):
+                    _td.config.cache_size_limit = _td.config.recompile_limit
+                if os.environ.get("QWEN_DYNAMO_FORCE_DYNAMIC", "0") == "1":
+                    _td.config.assume_static_by_default = False
+                    _td.config.automatic_dynamic_shapes = True
+                print(f"[qwen] dynamo recompile_limit={_td.config.recompile_limit}, "
+                      f"force_dynamic={os.environ.get('QWEN_DYNAMO_FORCE_DYNAMIC', '0')}")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[qwen] dynamo shape-config skipped: {exc!r}")
             print(f"[qwen] enabling streaming optimizations (compile_mode={STREAM_COMPILE_MODE}; "
                   "first warmup is slow) …")
             _model.enable_streaming_optimizations(

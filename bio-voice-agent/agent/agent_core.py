@@ -250,6 +250,19 @@ def _viewer_tools(emit: Callable[[str, dict], None]) -> list:
         return emit("label", {"text": text, "selection": selection})
 
     @tool
+    def viewer_show_symmetry(show: bool = True) -> str:
+        """Show (or hide, with show=false) the assembly's SYMMETRY AXES and cage — the rotation axes of a symmetric complex (e.g. the 5-, 3-, and 2-fold axes of an icosahedral virus capsid, or the 7-fold axis of a ring like GroEL). This loads the biological assembly automatically. It ONLY works for deposited PDB structures that have RCSB symmetry data (viruses, capsids, oligomers); it will silently do nothing for a single chain or an AlphaFold model. Use it when the user asks about symmetry, capsid architecture, or "show the symmetry axes"."""
+        return emit("show_symmetry", {"show": bool(show)})
+
+    @tool
+    def viewer_export(format: str = "glb") -> str:
+        """Export the CURRENT 3D view as a downloadable model file the user can save or open in other 3D software. format is one of "glb" (glTF binary, default — best for most uses), "stl" (3D printing), "obj", or "usdz" (Apple AR). Whatever is on screen right now is what gets exported, so set up the view first. Use when the user asks to download, save, export, or 3D-print the structure/model."""
+        fmt = (format or "glb").lower()
+        if fmt not in ("glb", "stl", "obj", "usdz"):
+            return f"format must be glb, stl, obj, or usdz (got '{format}')."
+        return emit("export_geometry", {"format": fmt})
+
+    @tool
     def viewer_animate(keyframes: list) -> str:
         """Play a cinematic MVS tour: the camera (and colors) glide smoothly between keyframes. Use this for "take me on a tour", "orbit around it", or "fly to the active site, then pull back". keyframes is an ORDERED list; each keyframe is an object with any of: focus (a selection to frame — a keyword like "all"/"ligand" or an object like {"ligand":"HEM"} / {"chain":"A"}), camera ({"target":[x,y,z],"position":[x,y,z]}), color ({"scheme":"b-factor"} or {"color":"red"}), representation ({"type":"surface"}), background (a color), rotate ({"axis":"y","degrees":180}), duration_ms (how long to hold this keyframe; default 1500), transition_ms (how long to glide INTO it; default 1000). Load a structure first. Example: [{"focus":"all","duration_ms":800},{"focus":{"ligand":"HEM"},"transition_ms":1500},{"rotate":{"axis":"y","degrees":180},"transition_ms":2500}]."""
         if not isinstance(keyframes, list) or not keyframes:
@@ -265,7 +278,7 @@ def _viewer_tools(emit: Callable[[str, dict], None]) -> list:
             viewer_focus, viewer_highlight, viewer_emphasize, viewer_reset,
             viewer_set_camera, viewer_rotate, viewer_spin, viewer_set_background,
             viewer_clip, viewer_measure_distance, viewer_measure_angle, viewer_label,
-            viewer_animate]
+            viewer_show_symmetry, viewer_export, viewer_animate]
 
 
 def _app_tools(emit: Callable[[str, dict], str]) -> list:

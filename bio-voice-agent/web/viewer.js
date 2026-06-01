@@ -1,7 +1,8 @@
 // Mol* side panel — renders the agent's viewer commands via MolViewSpec (MVS).
 //
-// The Mol* viewer CDN bundle exposes the MVS builder + loader (molstar v5:
-// PluginExtensions.mvs + viewer.loadMvsData). MVS takes the project's
+// Loaded from the vendored Mol* build at /static/vendor/molstar.js (a molstar
+// v5 / molstar-proto build; swapped off the CDN). It exposes the MVS builder +
+// loader (PluginExtensions.mvs + viewer.loadMvsData). MVS takes the project's
 // {label_asym_id, auth_seq_id, ...} selectors and does select -> represent ->
 // color -> camera -> transform -> clip declaratively. We keep a scene model and
 // rebuild an MVS snapshot per command (MVS is declarative: a load replaces the
@@ -17,7 +18,8 @@ const scene = {
   assembly: null,        // null = deposited model; else biological assembly id ("first"/"1"/…)
   baseRep: "cartoon",
   baseColor: null,       // {color} or {scheme}
-  extras: [],            // [{selector, type, color}]
+  colorLayers: [],       // [{selector, color?, scheme?}] recolor PARTS of the base rep (multilayer theme)
+  extras: [],            // [{selector, type, color}] extra representations on a selection
   focusSel: undefined,   // selection to frame (undefined = none yet)
   camera: null,          // {target, position, up} — takes precedence over focus
   background: null,      // color name/hex
@@ -27,6 +29,7 @@ const scene = {
   measurements: [],      // [{type:"distance",a,b} | {type:"angle",a,b,c}]
   labels: [],            // [{selector, text}]
   emphasis: null,        // {selector,color?} currently "pointed at" (emissive glow); replaces prior
+  symmetry: false,       // show assembly symmetry axes/cage (imperative, re-applied after each rebuild)
 };
 
 // Emissive glow level for the "emphasize" overlay (0..1). Mirrors the MVS color
@@ -66,9 +69,14 @@ const SCHEME_MAP = { chain: "chain-id", "chain-id": "chain-id", element: "elemen
   "secondary-structure": "secondary-structure", sstruc: "secondary-structure",
   bfactor: "uncertainty", "b-factor": "uncertainty", residue: "residue-name",
   "residue-name": "residue-name", "molecule-type": "molecule-type" };
-function applyColor(rep, { color, scheme } = {}) {
-  if (scheme) rep.color({ custom: { molstar_color_theme_name: SCHEME_MAP[scheme] || scheme } });
-  else if (color) rep.color({ color });
+function applyColor(rep, { color, scheme, selector } = {}) {
+  // A color node with a `selector` recolors only that part of the rep; multiple
+  // such nodes on one representation compose into a multilayer color theme
+  // (base color/scheme first, then per-selection overrides). Without a selector
+  // it colors the whole representation.
+  const sel = selector !== undefined ? { selector: toMvsSelector(selector) } : {};
+  if (scheme) rep.color({ ...sel, custom: { molstar_color_theme_name: SCHEME_MAP[scheme] || scheme } });
+  else if (color) rep.color({ ...sel, color });
 }
 
 // axis + degrees -> 3x3 rotation matrix, flattened column-major (MVS format).
@@ -125,6 +133,11 @@ function buildSceneInto(b, s) {
 
   const baseRep = structure.component({ selector: "polymer" }).representation({ type: s.baseRep });
   if (s.baseColor) applyColor(baseRep, s.baseColor);
+  // Recolor selected parts of the base rep (e.g. "color chain A yellow"): added
+  // as color LAYERS on the same representation, not overlapping extra reps.
+  for (const cl of (s.colorLayers || [])) {
+    applyColor(baseRep, { color: cl.color, scheme: cl.scheme, selector: cl.selector });
+  }
   if (s.clip) baseRep.clip(clipParams(s.clip));
 
   for (const e of s.extras) {
@@ -176,12 +189,52 @@ function buildSceneInto(b, s) {
   return structure;
 }
 
+// Assembly-symmetry axes/cage. This is an IMPERATIVE plugin feature (not MVS),
+// so loadMvsData wipes it — we re-apply after every rebuild (like spin/rock).
+// Works only for biological assemblies with RCSB symmetry data (viruses /
+// capsids / oligomers); silently no-ops otherwise. The preset auto-fetches the
+// symmetry data and draws the rotation axes + symmetry cage.
+const SYMMETRY_PRESET = "preset-structure-representation-assembly-symmetry";
+async function applySymmetry() {
+  if (!viewer || !scene.symmetry) return;
+  try {
+    const cur = viewer.plugin.managers.structure.hierarchy.current;
+    const st = cur && cur.structures && cur.structures[0];
+    if (!st || !st.cell) return;
+    await viewer.plugin.builders.structure.representation.applyPreset(st.cell, SYMMETRY_PRESET);
+  } catch (e) { console.warn("symmetry axes failed", e); }
+}
+
+// Export the CURRENT 3D view as a downloadable model file. Uses molstar's
+// geo-export (GeometryControls), which must be exposed on the global by the
+// build (our vendored molstar-proto build does). Captures whatever is on screen
+// — it's a one-shot action, not scene state, so nothing to persist/rebuild.
+const _EXPORT_FORMATS = new Set(["glb", "stl", "obj", "usdz"]);
+async function exportGeometry(format) {
+  if (!viewer) throw new Error("viewer not ready");
+  if (typeof molstar.GeometryControls !== "function") {
+    throw new Error("this molstar build doesn't expose GeometryControls — rebuild with the geo-export export");
+  }
+  const fmt = _EXPORT_FORMATS.has(format) ? format : "glb";
+  const gc = new molstar.GeometryControls(viewer.plugin);
+  try { gc.behaviors.params.next({ ...gc.behaviors.params.value, format: fmt }); } catch (e) { /* glb default */ }
+  const { blob, filename } = await gc.exportGeometry();   // {blob, filename} incl. extension
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.style.display = "none";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setViewerStatus("exported " + filename);
+  return filename;
+}
+
 async function rebuild() {
   if (!viewer || !mvs || !scene.pdbId) return;
   const b = mvs.MVSData.createBuilder();
   buildSceneInto(b, scene);
   await viewer.loadMvsData(mvs.MVSData.toMVSJ(b.getState()), "mvsj");
-  applyAnimate();   // MVS load resets canvas3d, so re-apply spin/rock
+  applyAnimate();         // MVS load resets canvas3d, so re-apply spin/rock
+  await applySymmetry();  // imperative; wiped by loadMvsData, so re-add if on
 }
 
 // Apply a keyframe (partial overrides) on top of the current scene, returning a
@@ -235,7 +288,7 @@ async function handleViewerCommand(command, args = {}, id = null) {
       case "load_structure":
         scene.pdbId = (args.pdb_id || "").toUpperCase();
         scene.assembly = args.assembly || null;
-        scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = [];
+        scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = []; scene.colorLayers = [];
         scene.focusSel = null; scene.camera = null; scene.rotation = null; scene.clip = null;
         scene.measurements = []; scene.labels = []; scene.emphasis = null;
         setViewerStatus("showing " + scene.pdbId + (scene.assembly ? " (assembly)" : ""));
@@ -248,8 +301,13 @@ async function handleViewerCommand(command, args = {}, id = null) {
         break;
       case "set_color": {
         const col = args.scheme ? { scheme: args.scheme } : { color: args.color };
-        if (args.selection) scene.extras.push({ selector: args.selection, type: scene.baseRep, color: args.color });
-        else scene.baseColor = col;
+        if (args.selection) {
+          // Recolor just this part: a color layer on the base rep (keeps scheme,
+          // unlike the old path which dropped it and drew a hidden overlay rep).
+          scene.colorLayers.push({ selector: args.selection, color: args.color, scheme: args.scheme });
+        } else {
+          scene.baseColor = col;
+        }
         await rebuild();
         break;
       }
@@ -269,6 +327,17 @@ async function handleViewerCommand(command, args = {}, id = null) {
         scene.emphasis = (args.clear || (!args.selection && args.selection !== "all"))
           ? null : { selector: args.selection, color: args.color };
         await rebuild();
+        break;
+      case "show_symmetry":
+        // Show/hide assembly symmetry axes + cage. Symmetry is defined per
+        // biological assembly, so make sure one is loaded when turning it on.
+        scene.symmetry = !(args.off === true || args.show === false);
+        if (scene.symmetry && !scene.assembly) scene.assembly = "1";
+        await rebuild();
+        break;
+      case "export_geometry":
+        // One-shot: download the current view as glb/stl/obj/usdz (default glb).
+        await exportGeometry((args.format || "glb").toLowerCase());
         break;
       case "set_camera":
         scene.camera = { target: args.target, position: args.position, up: args.up };
@@ -310,9 +379,9 @@ async function handleViewerCommand(command, args = {}, id = null) {
         setViewerStatus("playing tour (" + (args.keyframes ? args.keyframes.length : 0) + " keyframes)");
         break;
       case "reset":
-        scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = [];
+        scene.baseRep = "cartoon"; scene.baseColor = null; scene.extras = []; scene.colorLayers = [];
         scene.focusSel = null; scene.camera = null; scene.rotation = null; scene.clip = null;
-        scene.background = null; scene.assembly = null; scene.animate = null;
+        scene.background = null; scene.assembly = null; scene.animate = null; scene.symmetry = false;
         scene.measurements = []; scene.labels = []; scene.emphasis = null;
         await rebuild();
         setViewerStatus("reset");

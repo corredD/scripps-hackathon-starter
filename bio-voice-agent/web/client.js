@@ -102,6 +102,10 @@ form.onsubmit = (e) => {
   e.preventDefault();
   const text = qIn.value.trim();
   if (!text || ws.readyState !== WebSocket.OPEN) return;
+  // Barge-in: a new typed message interrupts whatever Art is currently saying —
+  // stop local playback and tell the server to drop the in-flight turn (same as
+  // pressing the mic). The new user_text then supersedes it.
+  if (isSpeaking()) sendInterrupt();
   addTurn("you", text);
   adaEl = null;
   ws.send(JSON.stringify({ type: "user_text", text }));
